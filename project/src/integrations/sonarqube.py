@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -111,6 +112,20 @@ class SonarQubeClient:
 
         return result
 
+    def get_system_status(self) -> SonarQubeResult:
+        """Retrieve SonarQube system status for health checks."""
+
+        try:
+            data = self._get("/api/system/status", {})
+        except RuntimeError as exc:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error=str(exc),
+            )
+
+        return SonarQubeResult(success=True, data=data)
+
     def get_quality_gate(self) -> SonarQubeResult:
         """Retrieve the project's Quality Gate status."""
 
@@ -170,6 +185,7 @@ class SonarQubeClient:
         page: int = 1,
         page_size: int = 100,
         issue_types: list[str] | None = None,
+        resolved: bool | None = None,
     ) -> SonarQubeResult:
         """Retrieve issues for the configured project."""
 
@@ -188,6 +204,9 @@ class SonarQubeClient:
 
         if issue_types:
             params["types"] = ",".join(issue_types)
+
+        if resolved is not None:
+            params["resolved"] = "true" if resolved else "false"
 
         try:
             data = self._get(
@@ -210,6 +229,223 @@ class SonarQubeClient:
                 data=None,
                 error=str(exc),
             )
+
+    def get_unresolved_issues(
+        self,
+        page_size: int = 100,
+        max_pages: int = 50,
+    ) -> SonarQubeResult:
+        """Retrieve all unresolved issues with bounded pagination."""
+
+        if page_size < 1 or page_size > 500:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="Invalid pagination parameters.",
+            )
+
+        if max_pages < 1:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="max_pages must be greater than zero.",
+            )
+
+        collected: list[dict[str, Any]] = []
+        total = 0
+        page = 1
+
+        while page <= max_pages:
+            result = self.get_issues(
+                page=page,
+                page_size=page_size,
+                resolved=False,
+            )
+
+            if not result.success:
+                return result
+
+            data = result.data or {}
+            issues = data.get("issues", [])
+
+            if not isinstance(issues, list):
+                return SonarQubeResult(
+                    success=False,
+                    data=None,
+                    error="Unexpected SonarQube issues response format.",
+                )
+
+            raw_total = data.get("total", 0)
+
+            try:
+                total = int(raw_total or 0)
+            except (TypeError, ValueError):
+                total = 0
+
+            collected.extend(issues)
+
+            if not issues:
+                return SonarQubeResult(
+                    success=True,
+                    data={
+                        "issues": collected,
+                        "total": max(total, len(collected)),
+                        "pages_fetched": page,
+                    },
+                )
+
+            if total == 0 or len(collected) >= total:
+                return SonarQubeResult(
+                    success=True,
+                    data={
+                        "issues": collected,
+                        "total": max(total, len(collected)),
+                        "pages_fetched": page,
+                    },
+                )
+
+            page += 1
+
+        return SonarQubeResult(
+            success=False,
+            data=None,
+            error=(
+                f"Exceeded maximum page limit ({max_pages}) while "
+                "retrieving unresolved issues."
+            ),
+        )
+
+    def get_issue(self, issue_key: str) -> SonarQubeResult:
+        """Retrieve a single issue by its SonarQube key."""
+
+        key = issue_key.strip()
+
+        if not key:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="Issue key cannot be empty.",
+            )
+
+        try:
+            data = self._get("/api/issues/search", {"issues": key})
+        except RuntimeError as exc:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error=str(exc),
+            )
+
+        issues = data.get("issues", [])
+
+        if not isinstance(issues, list):
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="Unexpected SonarQube issue response format.",
+            )
+
+        issue = issues[0] if issues else None
+
+        return SonarQubeResult(
+            success=True,
+            data={
+                "issue": issue,
+                "found": issue is not None,
+            },
+        )
+
+    def get_ce_task(self, task_id: str) -> SonarQubeResult:
+        """Retrieve a SonarQube Compute Engine task."""
+
+        task = task_id.strip()
+
+        if not task:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="Compute Engine task ID cannot be empty.",
+            )
+
+        try:
+            data = self._get("/api/ce/task", {"id": task})
+        except RuntimeError as exc:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error=str(exc),
+            )
+
+        task_data = data.get("task")
+
+        if not isinstance(task_data, dict):
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="Unexpected SonarQube CE task response format.",
+            )
+
+        return SonarQubeResult(success=True, data=task_data)
+
+    def wait_for_ce_task(
+        self,
+        task_id: str,
+        timeout: int = 120,
+        poll_interval: float = 2.0,
+    ) -> SonarQubeResult:
+        """Poll a Compute Engine task until it reaches a terminal state."""
+
+        if not task_id.strip():
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="Compute Engine task ID cannot be empty.",
+            )
+
+        if timeout <= 0:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="CE wait timeout must be greater than zero.",
+            )
+
+        if poll_interval <= 0:
+            return SonarQubeResult(
+                success=False,
+                data=None,
+                error="CE poll interval must be greater than zero.",
+            )
+
+        deadline = time.monotonic() + timeout
+
+        while True:
+            result = self.get_ce_task(task_id)
+
+            if not result.success:
+                return result
+
+            task = result.data or {}
+            status = str(task.get("status", "")).upper()
+
+            if status in {
+                "SUCCESS",
+                "FAILED",
+                "CANCELED",
+                "CANCELLED",
+            }:
+                return SonarQubeResult(success=True, data=task)
+
+            if time.monotonic() >= deadline:
+                return SonarQubeResult(
+                    success=False,
+                    data=None,
+                    error=(
+                        f"SonarQube CE task {task_id} did not finish "
+                        f"within {timeout} seconds."
+                    ),
+                )
+
+            time.sleep(poll_interval)
 
     def get_project_report(self) -> SonarQubeResult:
         """Retrieve a combined read-only project quality report."""

@@ -36,16 +36,127 @@ const WORKSPACE_ROOT = await realpath(
 
 const MODEL = `${config.provider}:${config.model}`;
 
+let ACTIVE_WORKSPACE_ROOT = WORKSPACE_ROOT;
+
+const SENSITIVE_DIR_NAMES = new Set([
+  ".git",
+  ".omega",
+  ".omega-state",
+  "secrets",
+  "credentials",
+]);
+
+const SENSITIVE_FILE_NAMES = new Set([
+  ".env",
+  "credentials",
+  "secrets",
+  "id_rsa",
+  "id_ed25519",
+]);
+
+const SENSITIVE_EXTENSIONS = new Set([
+  ".pem",
+  ".key",
+  ".p12",
+  ".pfx",
+]);
+
+function isSensitiveRelativePath(relativePath: string): boolean {
+  const parts = relativePath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((part) => part !== "" && part !== ".");
+
+  if (parts.length === 0) {
+    return false;
+  }
+
+  if (parts.some((part) => SENSITIVE_DIR_NAMES.has(part))) {
+    return true;
+  }
+
+  const name = (parts[parts.length - 1] ?? "").toLowerCase();
+
+  if (name === ".env" || name.startsWith(".env.")) {
+    return true;
+  }
+
+  if (SENSITIVE_FILE_NAMES.has(name)) {
+    return true;
+  }
+
+  return SENSITIVE_EXTENSIONS.has(path.extname(name).toLowerCase());
+}
+
+async function resolveRequestedWorkspace(
+  requestedWorkspace: unknown,
+): Promise<string> {
+  if (
+    requestedWorkspace === undefined ||
+    requestedWorkspace === null ||
+    requestedWorkspace === ""
+  ) {
+    return WORKSPACE_ROOT;
+  }
+
+  if (
+    typeof requestedWorkspace !== "string" ||
+    !requestedWorkspace.trim()
+  ) {
+    throw new Error("Invalid workspace path.");
+  }
+
+  const requested = path.resolve(
+    WORKSPACE_ROOT,
+    requestedWorkspace,
+  );
+
+  if (
+    requested !== WORKSPACE_ROOT &&
+    !requested.startsWith(WORKSPACE_ROOT + path.sep)
+  ) {
+    throw new Error(
+      "Access denied: workspace is outside the approved root.",
+    );
+  }
+
+  const actual = await realpath(requested);
+
+  if (
+    actual !== WORKSPACE_ROOT &&
+    !actual.startsWith(WORKSPACE_ROOT + path.sep)
+  ) {
+    throw new Error(
+      "Access denied: workspace symlink escapes the approved root.",
+    );
+  }
+
+  const details = await stat(actual);
+
+  if (!details.isDirectory()) {
+    throw new Error("Requested workspace is not a directory.");
+  }
+
+  return actual;
+}
+
 function resolveWorkspacePath(relativePath: string): string {
   if (typeof relativePath !== "string" || !relativePath.trim()) {
     throw new Error("A non-empty relative path is required.");
   }
 
-  const requested = path.resolve(WORKSPACE_ROOT, relativePath);
+  if (isSensitiveRelativePath(relativePath)) {
+    throw new Error("Access denied: sensitive path.");
+  }
+
+  const requested = path.resolve(
+    ACTIVE_WORKSPACE_ROOT,
+    relativePath,
+  );
 
   if (
-    requested !== WORKSPACE_ROOT &&
-    !requested.startsWith(WORKSPACE_ROOT + path.sep)
+    requested !== ACTIVE_WORKSPACE_ROOT &&
+    !requested.startsWith(ACTIVE_WORKSPACE_ROOT + path.sep)
   ) {
     throw new Error("Access denied: path is outside the workspace.");
   }
@@ -57,10 +168,19 @@ async function verifyWorkspacePath(requested: string): Promise<string> {
   const actual = await realpath(requested);
 
   if (
-    actual !== WORKSPACE_ROOT &&
-    !actual.startsWith(WORKSPACE_ROOT + path.sep)
+    actual !== ACTIVE_WORKSPACE_ROOT &&
+    !actual.startsWith(ACTIVE_WORKSPACE_ROOT + path.sep)
   ) {
     throw new Error("Access denied: symlink escapes the workspace.");
+  }
+
+  const relativeActual = path.relative(
+    ACTIVE_WORKSPACE_ROOT,
+    actual,
+  );
+
+  if (relativeActual && isSensitiveRelativePath(relativeActual)) {
+    throw new Error("Access denied: sensitive path.");
   }
 
   return actual;
@@ -184,6 +304,10 @@ try {
   ) {
     throw new Error("Request must contain a non-empty input string.");
   }
+
+  ACTIVE_WORKSPACE_ROOT = await resolveRequestedWorkspace(
+    request.workspace,
+  );
 
   const result = await runtime.run(agent, {
     input: request.input,

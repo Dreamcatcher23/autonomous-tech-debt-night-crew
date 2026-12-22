@@ -29,6 +29,7 @@ class OmegaRunner:
         self,
         workspace: str | Path = DEFAULT_WORKSPACE,
         timeout: int = 240,
+        request_workspace: str | Path | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
         self.timeout = timeout
@@ -57,6 +58,29 @@ class OmegaRunner:
                 "Workspace must match the approved repositories directory."
             )
 
+        self.request_workspace: str | None = None
+
+        if request_workspace is not None:
+            candidate = Path(request_workspace).resolve()
+
+            if not candidate.is_dir():
+                raise NotADirectoryError(
+                    f"Request workspace does not exist: {candidate}"
+                )
+
+            if (
+                candidate != expected_workspace
+                and expected_workspace not in candidate.parents
+            ):
+                raise ValueError(
+                    "Request workspace must be inside the approved "
+                    "repositories directory."
+                )
+
+            self.request_workspace = candidate.relative_to(
+                expected_workspace
+            ).as_posix()
+
     def run(self, prompt: str) -> OmegaResult:
         if not prompt.strip():
             raise ValueError("Prompt cannot be empty.")
@@ -71,7 +95,13 @@ class OmegaRunner:
                 error="FIREWORKS_API_KEY environment variable is missing.",
             )
 
-        request = json.dumps({"input": prompt})
+        payload: dict[str, Any] = {"input": prompt}
+        request_workspace = getattr(self, "request_workspace", None)
+
+        if request_workspace:
+            payload["workspace"] = request_workspace
+
+        request = json.dumps(payload)
 
         command = [
             self.npx,
