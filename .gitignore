@@ -53,3 +53,13 @@ npm-debug.log*
 # Build artifacts
 dist/
 build/
+
+# Test and analysis artifacts
+project/.scannerwork/
+project/.coverage
+project/coverage.xml
+project/.pytest_cache/
+project/**/__pycache__/
+
+# Cloned repositories used as test workspaces
+/repositories/

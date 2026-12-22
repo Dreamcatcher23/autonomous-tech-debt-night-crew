@@ -1,31 +1,44 @@
-﻿from pathlib import Path
-import sys
+﻿
+import os
+from pathlib import Path
+
+import pytest
+
+from src.integrations.tirion import TirionRunner
+
 
 WORKSPACE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(WORKSPACE))
-
-from project.src.integrations.tirion import TirionRunner
 
 
-runner = TirionRunner(
-    workspace=WORKSPACE,
-    timeout=180,
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("RUN_TIRION_LIVE_TEST") != "1",
+    reason="Set RUN_TIRION_LIVE_TEST=1 to run the live Tirion test.",
 )
+def test_tirion_read_only_readme():
+    """Verify Tirion can inspect README without modifying files."""
 
-result = runner.run(
-    "Do not modify, create, or delete any files. "
-    "Read the actual README.md file and report its project name "
-    "and purpose in one sentence. Do not guess."
-)
+    runner = TirionRunner(
+        workspace=WORKSPACE,
+        timeout=180,
+    )
 
-print("Success:", result.success)
-print("Exit code:", result.exit_code)
-print("Provider:", result.provider)
-print("Model:", result.model)
-print("Session ID:", result.session_id)
-print("Final response:", result.final_text)
-print("Error:", result.error)
+    result = runner.run(
+        "Do not modify, create, or delete any files. "
+        "Read the actual README.md file and report its project name "
+        "and purpose in one sentence. Do not guess."
+    )
 
-if not result.success:
-    print("Standard error:", result.stderr)
-    raise SystemExit(1)
+    assert result.success, (
+        f"Tirion execution failed: {result.error}\n"
+        f"Standard error: {result.stderr}"
+    )
+
+    assert result.final_text.strip(), (
+        "Tirion returned an empty final response."
+    )
+
+    print("Provider:", result.provider)
+    print("Model:", result.model)
+    print("Session ID:", result.session_id)
+    print("Final response:", result.final_text)
