@@ -46,3 +46,19 @@ not part of these sessions. See [docs/demo-results.md](../docs/demo-results.md).
 - A mid-job crash followed by an automatic resume. Night Crew marks an
   interrupted run as `interrupted` and skips issues that were already accepted.
   It does not resume a half-finished job from its last step.
+
+## Morning report
+
+[morning-report-2026-12-23.md](morning-report-2026-12-23.md) is the handover
+Night Crew writes for a human after a night's work. It was generated from the
+same execution history, covering 23 December 2026 (UTC), with:
+
+```bash
+python -m src.reporting --db data/nightcrew.db \
+  --since 2026-12-23T00:00:00+00:00 --until 2026-12-24T00:00:00+00:00 \
+  --output runs/morning-report-2026-12-23.md
+```
+
+Without `--since` and `--until` it reports the last 24 hours. It reads the
+history database read-only, leaves out issue identifiers and local paths, and
+lists failures and items that need a human next to the successes.

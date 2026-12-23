@@ -169,6 +169,7 @@ python nightcrew.py --max-issues 1               # one remediation cycle
 python nightcrew.py --issue-key <KEY>            # a specific SonarQube issue
 python nightcrew.py --short-mode                 # one 60 s autonomous cycle
 python nightcrew.py --autonomous                 # bounded loop, 6 h by default
+python -m src.reporting --db data/nightcrew.db   # morning report (last 24 h)
 ```
 
 ## Running tests
