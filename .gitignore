@@ -1,12 +1,11 @@
 # Python
 __pycache__/
 *.py[cod]
-*.pyo
-*.pyd
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
+coverage.xml
 htmlcov/
 
 # Virtual environments
@@ -14,19 +13,36 @@ htmlcov/
 venv/
 env/
 
-# Secrets and environment variables
+# Secrets and environment variables (publish only .env.example)
 .env
 .env.*
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
 secrets/
 credentials/
 config.local.*
 
-# Omega local configuration and state
+# Local Omega configuration (publish only omega/config/omega.example.json)
+omega/config/omega.json
+
+# Local agent, scanner and tool state
 .omega/
 .omega-state/
+.agents/
+.tirion/
+.scannerwork/
+
+# Night Crew runtime data: repositories under remediation, history, backups
+/workspace/
+/data/
+/backups/
+/evidence/
+
+# Generated scanner reports at the repository root
+/nightcrew-external-issues.json
 
 # Logs and temporary files
 logs/
@@ -35,16 +51,10 @@ tmp/
 temp/
 *.tmp
 
-# Local databases and runtime state
+# Local databases
 *.db
 *.sqlite
 *.sqlite3
-
-# IDE and OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
 
 # Node.js
 node_modules/
@@ -54,12 +64,8 @@ npm-debug.log*
 dist/
 build/
 
-# Test and analysis artifacts
-project/.scannerwork/
-project/.coverage
-project/coverage.xml
-project/.pytest_cache/
-project/**/__pycache__/
-
-# Cloned repositories used as test workspaces
-/repositories/
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

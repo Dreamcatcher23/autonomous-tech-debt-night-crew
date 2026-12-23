@@ -1,244 +1,266 @@
 # Autonomous Tech Debt Night Crew
 
-An autonomous AI engineering system that identifies, prioritizes, and safely remediates software technical debt using SonarQube, Omega, Tirion, Fireworks AI, Docker, Git, and SQLite.
+An autonomous maintenance workflow that finds technical debt in SonarQube,
+analyzes it with a read-only AI agent, fixes it with a constrained coding agent,
+and only keeps the change if tests pass and SonarQube confirms the issue is
+gone.
 
 Built for the WeMakeDevs Night Shift Hackathon 2026.
 
-## Project Status
+| Role | Tool |
+|---|---|
+| Detection and verification | [SonarQube](https://www.sonarsource.com/products/sonarqube/) Community Build |
+| Read-only analysis | [Omega](https://docs.futureagi.com/docs/omega/get-started/start) agent runtime (Future AGI), models via Fireworks AI |
+| Controlled code modification | [Tirion](https://www.tirioncode.com/) coding agent (Sonar) |
+| Orchestration, change control, history | Python 3.12+, SQLite |
 
-The project implements the full workflow from issue detection through verified remediation and persistent audit history:
+## Problem
 
-- [x] Environment preparation and repository setup
-- [x] Tirion integration
-- [x] Omega read-only analysis runtime
-- [x] SonarQube issue, quality gate, and metrics integration
-- [x] Phase 6 — autonomous technical debt remediation pipeline
-- [x] Phase 7 — reliability engineering
-- [x] Phase 8 — controlled autonomous execution mode and short test mode
-- [x] Phase 9 — documentation and submission materials
+Technical debt accumulates because it is never urgent. Teams know about the
+backlog, but nobody has time to work through hundreds of small, low-risk issues.
+Handing that backlog to a general code assistant is risky: it can touch
+unrelated files, skip validation, and report success without proof.
 
-Live end-to-end verification against Docker, SonarQube, Omega, and Tirion was **not** possible in the current workspace environment because `FIREWORKS_API_KEY` and `SONAR_TOKEN` were not set and Docker Desktop pipe access was denied. The pipeline and autonomous runner were verified with mocks and real internal components. See [Known Limitations](#known-limitations).
+## Solution
 
-## What the System Does
+Night Crew treats remediation as a controlled pipeline, not a chat session.
+Each AI tool has one narrow job, and every change must pass independent checks
+before it is accepted. A failed check restores the original files and records
+why.
 
-1. Retrieves unresolved issues from SonarQube.
-2. Filters and prioritizes issues by severity and remediation effort.
-3. Reads bounded source context from the approved target repository.
-4. Sends issue details and context to the read-only Omega runtime for structured analysis.
-5. Delegates the proposed code change to Tirion inside the approved target repository.
-6. Creates a pre-attempt backup and inspects the resulting file changes and diff.
-7. Runs configured tests and validation commands.
-8. Triggers a SonarQube scan, waits for the Compute Engine task, and verifies the original issue was resolved.
-9. Accepts the fix only when tests and SonarQube verification pass; otherwise rejects and rolls back.
-10. Persists runs, execution records, attempts, checkpoints, and audit events in SQLite.
-11. Optionally runs a bounded autonomous monitoring loop with polling, progress reporting, retries, duplicate prevention, and graceful shutdown.
+How this differs from a normal code assistant:
+
+| Normal assistant | Night Crew |
+|---|---|
+| You choose the task and the files. | The task comes from SonarQube, ranked by severity and effort. |
+| One model reads and writes. | Analysis (Omega, read-only) and modification (Tirion) are separate agents. |
+| You review the diff. | Code enforces a diff policy: allowed files, file count, line count, no sensitive files. |
+| "It should work." | Tests must pass and SonarQube must confirm the original issue is resolved. |
+| Undo is manual. | A backup is taken first and failed attempts are rolled back automatically. |
+| Chat history. | Runs, attempts, checkpoints and events are stored in SQLite. |
+
+## Key features
+
+- **Issue retrieval and prioritization** from SonarQube (severity weight minus an effort penalty).
+- **Bounded context retrieval** with path, symlink and sensitive-file checks.
+- **Read-only AI analysis**: Omega exposes only `terminal_list` and `terminal_read`, confined to an approved workspace.
+- **Constrained remediation**: Tirion runs workspace-scoped with a required shell sandbox and `fail-on-ask`.
+- **Change control**: SHA-256 snapshots, full backups, diff policy, automatic rollback.
+- **Quality-gate verification**: rescan, Compute Engine task, issue status and quality-gate regression check. An issue that vanishes from SonarQube is *not* treated as fixed.
+- **Reliability safeguards**: retries with backoff, execution deadlines, graceful shutdown, duplicate and max-attempt prevention, health checks, structured redacted logging.
+- **Bounded autonomous mode** that polls on an interval, with progress reports and no-op cycle recording.
+- **Persistent history** of every run in SQLite.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    SQ[(SonarQube)] -->|unresolved issues| ORCH
+    subgraph ORCH["Night Crew orchestrator (Python)"]
+        direction TB
+        P[Prioritize] --> C[Retrieve context]
+        C --> A[Request analysis]
+        A --> R[Remediate]
+        R --> CC[Change control<br/>backup, diff policy]
+        CC --> V[Validate<br/>tests]
+        V --> VF[Verify<br/>rescan + gate]
+        VF --> D{Pass?}
+        D -->|yes| ACC[Accept]
+        D -->|no| RB[Roll back]
+    end
+    A <-->|JSON recommendation| OM[Omega<br/>read-only tools]
+    R <--> TI[Tirion<br/>workspace-scoped]
+    VF <--> SQ
+    ORCH --> DB[(SQLite history)]
+    OM -.reads.-> REPO[(Target repo<br/>in approved workspace)]
+    TI -.edits.-> REPO
+```
+
+Component details, sequence diagram and module map: [docs/architecture.md](docs/architecture.md).
+
+## How the autonomous workflow works
+
+1. Fetch unresolved issues from SonarQube, record the baseline quality gate.
+2. Rank issues, skip ones already accepted or out of attempts.
+3. Read a bounded, path-checked window of the affected file.
+4. Omega analyzes it and returns a structured recommendation (cause, proposed change, risk, confidence).
+5. Snapshot and back up the target repository.
+6. Tirion applies the change, told it may edit only the named files.
+7. Change control compares snapshots. Any violation restores the backup.
+8. Run the validation command. Failure rolls back.
+9. Rescan with SonarQube and require the issue to be returned as `RESOLVED` or `CLOSED`, the task to succeed and the quality gate not to regress.
+10. Accept or roll back, then store the full record.
+
+Step-by-step behavior and failure handling: [docs/execution-workflow.md](docs/execution-workflow.md).
+
+## Repository structure
+
 ```text
-project/
-├── nightcrew.py                    # CLI entry point
+.
+├── nightcrew.py              CLI entry point
 ├── src/
-│   ├── integrations/               # Tirion, Omega, SonarQube, scanner adapters
-│   ├── orchestrator/               # Config, models, Phase 6 pipeline, CLI
-│   ├── remediation/                # Prioritizer, context, Omega analysis, Tirion execution, change control, validation
-│   ├── quality/                    # SonarQube rescan and issue-resolution verifier
-│   ├── reliability/                # Logging, retry, deadlines, shutdown, process monitor, deduplication, health, errors
-│   ├── monitoring/                 # Phase 8 autonomous runner and progress reporting
-│   ├── storage/                    # SQLite persistence
-│   └── utils/                      # Path safety and secret redaction
-├── omega/                          # Omega TypeScript runtime and read-only tools
-├── sonarqube/                      # SonarQube Docker Compose
-└── tests/                          # Unit and integration tests
+│   ├── orchestrator/         config, models, remediation pipeline, CLI
+│   ├── integrations/         Omega, SonarQube client, scanner, Tirion adapters
+│   ├── remediation/          prioritizer, context, Omega analysis, Tirion execution,
+│   │                         change control, validation
+│   ├── quality/              SonarQube rescan and issue verification
+│   ├── monitoring/           autonomous runner, progress reports
+│   ├── reliability/          retry, limits, shutdown, dedup, health, logging, errors
+│   ├── storage/              SQLite execution history
+│   └── utils/                path guard, secret redaction, workspace root
+├── omega/                    TypeScript read-only inspection runtime
+│   └── config/omega.example.json
+├── sonarqube/                docker-compose.yml for SonarQube Community
+├── examples/
+│   ├── sample-target/        safe repository with the planted technical debt
+│   └── remediated/           the accepted result of the demonstration
+├── tests/{unit,integration}/
+├── docs/                     architecture, installation, configuration, workflow,
+│                             security, demo results and guide
+└── .github/workflows/tests.yml
 ```
 
-Detailed documentation:
+## Prerequisites
 
-- [System architecture](documentation/architecture/README.md)
-- [Installation, configuration, and operation](documentation/setup/README.md)
-- [Demonstration, test results, limitations, and summary](documentation/demo/README.md)
+Python 3.12+, Node.js 22.18+, Git, Docker (for local SonarQube), Tirion, a
+Fireworks AI API key and a SonarQube token. Night Crew does not work out of the
+box on an arbitrary repository. It needs these services configured and a target
+repository inside the approved workspace. See [docs/installation.md](docs/installation.md).
 
-## Requirements
+## Installation
 
-- Windows 11 with WSL2 Ubuntu for the original development environment
-- Python 3.12 (the existing WSL virtual environment is at `project/.venv`)
-- Docker Desktop with SonarQube Community
-- Node.js and npm for the Omega TypeScript runtime
-- Git
-- Tirion CLI / desktop installation
-- Omega runtime dependencies in `project/omega/node_modules`
-- Fireworks AI credentials and SonarQube token supplied through environment variables
-
-## Quick Start
-
-From the project directory:
-
-```powershell
-cd D:\NightShiftHackathon\project
-python nightcrew.py --help
-python nightcrew.py --health-check
+```bash
+git clone https://github.com/Dreamcatcher23/autonomous-tech-debt-night-crew.git
+cd autonomous-tech-debt-night-crew
+python3 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+(cd omega && npm ci)
+cp omega/config/omega.example.json omega/config/omega.json
+mkdir workspace
+docker compose -f sonarqube/docker-compose.yml up -d
 ```
 
-Set credentials in your local shell only. Do not commit them and do not put them in source files:
+Then install Tirion, create a SonarQube token, and export your credentials. Full
+steps, including Windows PowerShell commands: [docs/installation.md](docs/installation.md).
 
-```powershell
-$env:FIREWORKS_API_KEY = "<your-fireworks-key>"
-$env:SONAR_TOKEN = "<your-sonar-token>"
-$env:SONAR_HOST_URL = "http://localhost:9000"
+## Configuration
+
+Everything is configured through environment variables. Start from
+[`.env.example`](.env.example) (placeholders only; Night Crew never reads `.env`
+itself, you load it into your shell).
+
+| Variable | Purpose |
+|---|---|
+| `FIREWORKS_API_KEY` | Model access for Omega. |
+| `SONAR_TOKEN` | SonarQube API and scanner access. |
+| `NIGHTCREW_WORKSPACE_ROOT` | Approved workspace. Omega can read only here. Default `./workspace`. |
+| `NIGHTCREW_TARGET_REPO` | Repository to remediate. Default `<workspace>/sample-target`. |
+| `NIGHTCREW_SONAR_PROJECT_KEY` | SonarQube project key. |
+| `NIGHTCREW_TEST_COMMAND` | Validation command. Default `pytest -q`. |
+
+All options: [docs/configuration.md](docs/configuration.md).
+
+## Running the application
+
+```bash
+python nightcrew.py --health-check               # Tirion, Omega, SonarQube, Docker
+python nightcrew.py --dry-run --max-issues 1     # analyze only
+python nightcrew.py --max-issues 1               # one remediation cycle
+python nightcrew.py --issue-key <KEY>            # a specific SonarQube issue
+python nightcrew.py --short-mode                 # one 60 s autonomous cycle
+python nightcrew.py --autonomous                 # bounded loop, 6 h by default
 ```
 
-## Running Modes
+## Running tests
 
-### One-shot remediation
-
-```powershell
-cd D:\NightShiftHackathon\project
-python nightcrew.py --max-issues 1
+```bash
+python -m pytest -q
 ```
 
-Process one issue. Use `--issue-key` to target a specific unresolved SonarQube issue.
+The default suite needs no credentials, network, SonarQube or Tirion. It covers
+configuration validation, path and workspace guards, symlink escape, secret
+redaction, SonarQube client and verifier, scanner adapter, change control,
+backup and rollback, Tirion and Omega adapters (with mocks), the full pipeline
+with mocked services, SQLite persistence, retries, deadlines, shutdown,
+health checks and the autonomous runner.
 
-### Dry run
+Results when this repository was prepared:
 
-```powershell
-python nightcrew.py --dry-run --max-issues 1
+| Environment | Result |
+|---|---|
+| Windows, Python 3.14 | 355 passed, 3 skipped |
+| Ubuntu (WSL), Python 3.12 | 357 passed, 1 skipped |
+
+The 3 skips on Windows are two symlink-escape tests (the host lacked symlink
+privilege; they run and pass on Linux) and the opt-in live Tirion test
+(`RUN_TIRION_LIVE_TEST=1`, which launches the real Tirion and calls the model
+provider). The TypeScript runtime passes `npm run typecheck`. There is no
+TypeScript unit-test suite. The Omega workspace restrictions were exercised by
+running the server against bad roots and escaping requests (see
+[docs/security.md](docs/security.md)) but are not part of the automated suite.
+
+## Successful remediation demonstration
+
+On 23 December 2026 Night Crew completed a live end-to-end remediation:
+
+- SonarQube reported five `TODO` comments in `nightcrew_test_debt.py`.
+- Omega recommended removing them without touching code (confidence 0.94, risk low).
+- Tirion removed the five lines. `calculate_total()` was not modified.
+- Change control passed: one file, six removed lines.
+- Validation passed.
+- SonarQube confirmed the issue `CLOSED` and the quality gate `OK` (it was `ERROR` before).
+
+```diff
+-# TODO: Replace this placeholder with a proper implementation.
+-# TODO: Remove this temporary compatibility workaround.
+-# TODO: Document the expected input format.
+-# TODO: Add validation for empty input.
+-# TODO: Remove this temporary debugging marker.
+-
+ def calculate_total(items):
+     return sum(items)
 ```
 
-Analyzes the issue and produces a recommendation without invoking Tirion.
+Details and honest scope: [docs/demo-results.md](docs/demo-results.md).
+Reproduce it on the bundled sample: [docs/demo-guide.md](docs/demo-guide.md).
 
-### Short autonomous test mode
+## Security and safety controls
 
-```powershell
-python nightcrew.py --short-mode
-```
+- Omega has only two read-only tools, confined to the approved workspace, with path-traversal, symlink-escape, sensitive-file and file-size protections.
+- Tirion is scoped to the target repository with a required shell sandbox. Anything that needs approval is refused.
+- A code-enforced diff policy and automatic backup and rollback surround every change.
+- Credentials come from environment variables only and are redacted from logs, errors and outputs.
+- Night Crew never commits, pushes, merges or rewrites Git history.
 
-Runs one autonomous verification cycle with safe defaults:
+Full model and known gaps: [docs/security.md](docs/security.md).
 
-- duration: 60 seconds
-- poll interval: 5 seconds
-- progress interval: 10 seconds
-- maximum cycles: 1
+## Current limitations
 
-### Autonomous six-hour mode
+- Demonstrated live on one synthetic, comment-level issue. Other issue types (bugs, vulnerabilities, multi-file refactors) are not validated.
+- Requires configured SonarQube, Omega (Node.js), Tirion and a Fireworks key. It is not a drop-in tool for any repository.
+- The project was developed on Windows 11 with the orchestrator in WSL2. Live end-to-end runs on native Linux and macOS have not been performed.
+- Tirion is required even for `--dry-run`.
+- The six-hour autonomous mode is implemented and tested with mocks, but a full six-hour run has not been executed.
+- For externally imported SonarQube issues, a closed status means the issue is absent from the latest import. The sample target generates its report from current code to keep that honest; your own reports need the same care.
+- `src/reliability/process_monitor.py` is not wired into the pipeline.
+- LLM output is not deterministic, so the exact edit can differ between runs. The controls (diff policy, tests, SonarQube) are what make the result trustworthy.
+- Backups and SQLite history are not pruned automatically.
 
-```powershell
-python nightcrew.py --autonomous
-```
+## Future improvements
 
-Runs continuous monitoring with the default duration of 21,600 seconds (six hours) and a 300-second poll interval. The system does not start a six-hour run automatically.
+- A TypeScript test suite for the Omega workspace guards.
+- Support for more issue categories with rule-specific validation commands.
+- Opening a pull request for review instead of leaving changes in the working tree.
+- Pruning and size limits for backups.
+- A native Linux and macOS live verification pass.
+- Wiring the process monitor into subprocess execution.
 
-Custom overrides:
+## Hackathon attribution
 
-```powershell
-python nightcrew.py --autonomous --duration-seconds 3600 --poll-seconds 60 --progress-seconds 120
-```
-
-### Health checks
-
-```powershell
-python nightcrew.py --health-check
-```
-
-Checks Tirion, Omega, SonarQube, and Docker. It reports healthy/unhealthy status without printing secrets.
-
-## Environment Variables
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `FIREWORKS_API_KEY` | Fireworks AI credential for Omega | Required for live Omega |
-| `SONAR_TOKEN` | SonarQube API and scanner token | Required for live SonarQube |
-| `SONAR_HOST_URL` | SonarQube host URL | `http://localhost:9000` |
-| `NIGHTCREW_TARGET_REPO` | Approved target repository path | `repositories/autonomous-tech-debt-night-crew` |
-| `NIGHTCREW_SONAR_PROJECT_KEY` or `SONAR_PROJECT_KEY` | Target SonarQube project key | `Night-Crew-Remediation-Sandbox` |
-| `NIGHTCREW_TEST_COMMAND` | Test command run in the target repository | `pytest -q` |
-| `NIGHTCREW_SCANNER_COMMAND` | SonarQube scanner command | `pysonar` |
-| `NIGHTCREW_DB_PATH` | SQLite history path | `data/nightcrew.db` |
-| `NIGHTCREW_BACKUP_ROOT` | Backup directory | `backups/` |
-| `NIGHTCREW_MAX_FILES_CHANGED` | Maximum files per remediation attempt | `3` |
-| `NIGHTCREW_MAX_DIFF_LINES` | Maximum changed lines per attempt | `200` |
-| `NIGHTCREW_MAX_ATTEMPTS_PER_ISSUE` | Maximum attempts per issue | `2` |
-| `NIGHTCREW_RETRY_MAX_ATTEMPTS` | Retry attempts for transient API failures | `3` |
-| `NIGHTCREW_RETRY_BASE_DELAY` | Initial retry delay in seconds | `1.0` |
-| `NIGHTCREW_RETRY_MAX_DELAY` | Maximum retry delay in seconds | `30.0` |
-| `NIGHTCREW_RETRY_JITTER` | Retry jitter fraction | `0.2` |
-| `NIGHTCREW_EXECUTION_TIME_LIMIT` | Per-run execution time limit in seconds | `1800` |
-| `NIGHTCREW_AUTONOMOUS_DURATION_SECONDS` | Default autonomous duration | `21600` |
-| `NIGHTCREW_POLL_INTERVAL_SECONDS` | Default autonomous poll interval | `300` |
-| `NIGHTCREW_PROGRESS_INTERVAL_SECONDS` | Default progress report interval | `60` |
-| `NIGHTCREW_AUTONOMOUS_MAX_CYCLES` | Optional maximum autonomous cycles | unset |
-| `NIGHTCREW_OMEGA_TIMEOUT` | Omega timeout in seconds | `240` |
-| `NIGHTCREW_TIRION_TIMEOUT` | Tirion timeout in seconds | `300` |
-| `NIGHTCREW_SONAR_TIMEOUT` | SonarQube API timeout in seconds | `30` |
-| `NIGHTCREW_SONAR_SCAN_TIMEOUT` | SonarQube scanner timeout in seconds | `600` |
-| `NIGHTCREW_CE_WAIT_TIMEOUT` | Compute Engine task wait timeout in seconds | `120` |
-| `NIGHTCREW_CE_POLL_INTERVAL` | Compute Engine poll interval in seconds | `2.0` |
-| `NIGHTCREW_TEST_TIMEOUT` | Test command timeout in seconds | `300` |
-| `NIGHTCREW_LOG_LEVEL` | Structured log level | `INFO` |
-| `NIGHTCREW_DRY_RUN` | Enable dry-run mode | `false` |
-
-The code does not read `.env` files or credential files directly; credentials are read from environment variables and redacted from logs and error reports.
-
-## Security
-
-- Secrets are never hardcoded and are redacted from structured logs, test output, scanner output, and error reports.
-- `.env`, credential, key, `.git`, and `.omega` paths are blocked from context retrieval and Omega read tools.
-- Omega remains read-only with `terminal_list` and `terminal_read` only.
-- Tirion runs only against the approved target repository and uses its existing sandbox/access flags.
-- Pre-attempt backups are created before remediation; rollback restores only files changed by the attempt.
-- Change control rejects unrelated files, sensitive files, excessive file counts, and excessive diffs.
-- A remediation is accepted only after tests and SonarQube verification pass.
-- No Git history deletion, destructive Git commands, automatic merge, or push to GitHub is implemented.
-- SonarQube credentials and project configuration are never modified by the application.
-
-## Verification Results
-
-Verified in the current workspace:
-
-```text
-pytest -q
-337 passed, 0 failed, 3 skipped
-```
-
-The 3 skipped tests are the live Tirion test gated by `RUN_TIRION_LIVE_TEST=1` and two symlink tests skipped on this host.
-
-Other checks:
-
-- `python -m compileall -q src nightcrew.py` — passed
-- `python nightcrew.py --help` — passed
-- `node node_modules/typescript/bin/tsc --noEmit` (from `project/omega`) — passed
-- `git diff --check` — no whitespace errors (only CRLF/LF line-ending warnings)
-
-Live health check observed in this environment:
-
-| Check | Result | Details |
-|---|---|---|
-| Tirion | Healthy | Tirion executable found |
-| Omega | Unhealthy | `FIREWORKS_API_KEY` environment variable is missing |
-| SonarQube | Unhealthy | `SONAR_TOKEN` environment variable is missing |
-| Docker | Unhealthy | Permission denied connecting to Docker Desktop pipe |
-
-## Known Limitations
-
-- No live end-to-end run against Docker/SonarQube, live Omega, or live Tirion was performed in this environment; credentials and Docker access were unavailable. Mocked tests cover the workflow and failure paths.
-- No real six-hour run was executed.
-- `project/omega/tests/` is empty and there is no TypeScript test suite. On this Windows shell, `npm run typecheck` and `npm test` fail because `project/omega/node_modules/.bin` contains WSL-style shims without Windows `.cmd` wrappers. The TypeScript typecheck passes through the direct Node entry point.
-- The target repository still has the pre-existing untracked `.scannerwork/` and `project/tech_debt_demo.py`; no target files were modified during implementation.
-- No screenshots were captured. Evidence consists of source code, tests, CLI output, health-check output, and SQLite history written at runtime.
-- No commits or pushes were made.
-
-## Testing
-
-```powershell
-cd D:\NightShiftHackathon\project
-python -m compileall -q src nightcrew.py
-pytest -q
-python nightcrew.py --help
-python nightcrew.py --health-check
-
-cd D:\NightShiftHackathon\project\omega
-node node_modules/typescript/bin/tsc --noEmit
-```
+Created by [Dreamcatcher23](https://github.com/Dreamcatcher23) for the
+WeMakeDevs Night Shift Hackathon 2026. It integrates SonarQube, Omega (Future
+AGI) and Tirion (Sonar). Those products and their names belong to their owners.
 
 ## License
 
-MIT License. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).

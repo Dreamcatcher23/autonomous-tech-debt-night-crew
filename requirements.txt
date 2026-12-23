@@ -1,0 +1,8 @@
+# Night Crew's own Python code uses only the standard library.
+#
+# pysonar is the default SonarQube scanner command (NIGHTCREW_SCANNER_COMMAND).
+# Night Crew only calls its command line, so the version is not pinned here.
+pysonar
+
+# Needed to run the test suite. The suite was run with pytest 9.1.1.
+pytest>=9.1,<10
